@@ -64,6 +64,12 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
 #log li{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
 #log time{flex:none;color:var(--mute);font-variant-numeric:tabular-nums;direction:ltr}
 #log .hot{color:var(--acc);font-weight:500}
+#rec{position:fixed;inset:0;z-index:10;background:#0b0c0d;display:grid;place-items:center;padding:16px;overflow-y:auto}#rec[hidden]{display:none}
+.recBox{width:min(520px,100%);color:#fff}.recBox h2{color:#fff}.recBox .sec{color:#fff;border-color:#fff!important}
+#recV{width:100%;max-height:58vh;background:#000;transform:scaleX(-1);display:block}
+.recRow{display:flex;gap:10px;align-items:center;margin-top:10px}#recT{font-weight:700;font-size:22px;font-variant-numeric:tabular-nums;direction:ltr;min-width:3.2em}
+#lvl{flex:1;height:12px;background:#33363b;border-radius:6px;overflow:hidden}#lvlI{display:block;height:100%;width:0;background:#4dffb0}
+#recMsg{min-height:3em;color:#d6d8db}.recon #recT{color:#ff4f00}
 @media(prefers-reduced-motion:reduce){#bar i{transition:none}}
 </style>
 </head>
@@ -92,7 +98,8 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
   <div class="step"><span class="num">1</span><div><h2>خط الأساس</h2>
   <p>سجّل 30 إلى 45 ثانية والشخص يجيب أسئلة محايدة: الاسم، المدينة، ماذا أكل اليوم. الجوال ثابت، الوجه واضح، والإضاءة من الأمام.</p></div></div>
   <div class="btns" id="bBtns">
-    <label class="btn pri"><input type="file" id="bCam" accept="video/*" capture="user">تسجيل بالكاميرا</label>
+    <button class="pri" type="button" id="bRec">سجّل هنا مع الصوت</button>
+    <label class="btn sec"><input type="file" id="bCam" accept="video/*" capture="user">كاميرا الجوال</label>
     <label class="btn sec"><input type="file" id="bFile" accept="video/*">اختيار فيديو</label>
   </div>
   <p class="small" id="bInfo"></p>
@@ -103,7 +110,8 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
   <p>لكل سؤال: ابدأ التسجيل، ثم اطرح السؤال مباشرة، وأوقف التسجيل بعد الإجابة. يُحسب تأخر بدء الكلام من لحظة بدء التسجيل.</p></div></div>
   <input type="text" id="qText" placeholder="نص السؤال (اختياري)" aria-label="نص السؤال">
   <div class="btns dis" id="qBtns">
-    <label class="btn pri"><input type="file" id="qCam" accept="video/*" capture="user">سجّل إجابة</label>
+    <button class="pri" type="button" id="qRec">سجّل الإجابة هنا</button>
+    <label class="btn sec"><input type="file" id="qCam" accept="video/*" capture="user">كاميرا الجوال</label>
     <label class="btn sec"><input type="file" id="qFile" accept="video/*">اختيار فيديو</label>
   </div>
   <p class="small" id="qHint">أكمل خط الأساس أولاً.</p>
@@ -139,6 +147,15 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
   <p class="small">أول تحليل يحمّل محرك الذكاء الاصطناعي (حوالي 24 ميغابايت) مرة واحدة.</p>
 </div>
 </main>
+<div id="rec" hidden role="dialog" aria-modal="true" aria-labelledby="recH">
+  <div class="recBox">
+    <h2 id="recH">التسجيل</h2>
+    <video id="recV" playsinline muted autoplay></video>
+    <div class="recRow"><span id="recT">0:00</span><span class="small">الصوت</span><div id="lvl"><i id="lvlI"></i></div></div>
+    <p id="recMsg"></p>
+    <div class="btns"><button class="pri" type="button" id="recGo">ابدأ التسجيل</button><button class="sec" type="button" id="recX">إلغاء</button></div>
+  </div>
+</div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

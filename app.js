@@ -305,7 +305,8 @@ function startAudioTap(file) {
     };
   } catch (e) { return null; }
 }
-function audioStart(file, tap) {      // begins decoding at once; returns a function that finishes the job
+function audioStart(file, tap, pre) {      // begins decoding at once; returns a function that finishes the job
+  if (pre) { tap && tap.stop(); return async () => { try { return analyseAudio(pre.x, pre.sr); } catch (e) { return { err: "analyse" }; } }; }
   const dec = decodeFile(file).then(a => { tap && tap.stop(); return a; }, e => ({ fail: e && e.name || "decode" }));
   return async () => {
     let a = await dec, why = a.fail;
@@ -452,7 +453,7 @@ const live = {
 const once = (el, ev) => new Promise((ok, no) => { const f = () => { el.removeEventListener(ev, f); el.removeEventListener("error", e); ok(); }, e = () => { el.removeEventListener(ev, f); no(new Error("video")); }; el.addEventListener(ev, f); el.addEventListener("error", e); });
 let gts = 0;
 
-async function analyse(file, onSample, title, tap) {
+async function analyse(file, onSample, title, tap, pre) {
   const eng = await engine();
   const v = document.createElement("video");
   v.muted = true; v.playsInline = true; v.preload = "auto";
@@ -464,7 +465,7 @@ async function analyse(file, onSample, title, tap) {
   if (!isFinite(dur) || dur < 3) throw new Error("short");
   const s = Math.min(1, MAXSIDE / Math.max(v.videoWidth, v.videoHeight)), W = Math.round(v.videoWidth * s), H = Math.round(v.videoHeight * s);
   cv.width = W; cv.height = H; cv.style.display = "block"; $("ph").style.display = "none";
-  const audioDone = audioStart(file, tap);
+  const audioDone = audioStart(file, tap, pre);
   live.start(title);
   const total = Math.floor((dur - 0.07) / STEP) + 1;
   const st = { micro: new Micro() }, heart = new Heart(), F = [], B = [], blinks = [], micros = [], samples = [];
@@ -522,11 +523,11 @@ async function analyse(file, onSample, title, tap) {
 }
 
 // ---------- flows
-async function runBaseline(file, tap) {
+async function runBaseline(file, tap, pre) {
   if (busy || !file) { tap && tap.stop(); return; } busy = true; lock(true);
   try {
     setBig(null);
-    const r = await analyse(file, (p, f, x) => { setBar(p); setStat(`خط الأساس: ${Math.round(p * 100)}٪${x.fm ? "" : " · لا يوجد وجه"}`); }, "خط الأساس", tap);
+    const r = await analyse(file, (p, f, x) => { setBar(p); setStat(`خط الأساس: ${Math.round(p * 100)}٪${x.fm ? "" : " · لا يوجد وجه"}`); }, "خط الأساس", tap, pre);
     if (r.faceRatio < .5) throw new Error("face");
     const mean_ = {}, std_ = {};
     for (const k in FEATURES) {
@@ -541,7 +542,7 @@ async function runBaseline(file, tap) {
   busy = false; lock(false);
 }
 
-async function runQuestion(file, tap) {
+async function runQuestion(file, tap, pre) {
   if (busy || !file || !state.baseline) { tap && tap.stop(); return; } busy = true; lock(true);
   const n = state.questions.length + 1, text = $("qText").value.trim();
   try {
@@ -550,7 +551,7 @@ async function runQuestion(file, tap) {
       const { raw } = score(f, state.baseline); ema = ema == null ? raw : ema + .2 * (raw - ema);
       setBar(p); setBig(ema);
       setStat(`س${n}: ${Math.round(p * 100)}٪` + (x.heart.bpm && x.heart.q >= .25 ? ` · نبض ${Math.round(x.heart.bpm)}` : "") + (x.fm ? ` · ${EMO_AR[x.fm.emotion]}` : " · لا يوجد وجه") + (x.lastMicro ? ` · تعبير دقيق: ${EMO_AR[x.lastMicro]}` : ""));
-    }, `السؤال ${n}`, tap);
+    }, `السؤال ${n}`, tap, pre);
     if (r.faceRatio < .3) throw new Error("face");
     ema = null;
     const series = [], drv = {};
@@ -703,6 +704,88 @@ function reportText() {
 
 // ---------- events
 const pick = (id, fn) => $(id).addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; fn(f, f && !busy ? startAudioTap(f) : null); });
+// ---------- in-page recorder: camera + microphone, sound taken straight from the mic
+const rec = { on: false };
+function recClose() {
+  clearInterval(rec.timer);
+  try { rec.stream && rec.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+  try { rec.proc && rec.proc.disconnect(); rec.ac && rec.ac.close(); } catch (e) {}
+  Object.assign(rec, { on: false, stream: null, ac: null, proc: null, mr: null });
+  $("recV").srcObject = null; $("rec").hidden = true; $("rec").classList.remove("recon");
+  $("recGo").textContent = "ابدأ التسجيل"; $("lvlI").style.width = "0";
+}
+async function recOpen(kind) {
+  if (busy || rec.stream) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    setStat("هذا المتصفح لا يدعم التسجيل داخل الصفحة. استخدم زر كاميرا الجوال."); return;
+  }
+  rec.kind = kind;
+  // the audio context must be created inside the tap, or phones keep it silent
+  const AC = window.AudioContext || window.webkitAudioContext;
+  rec.ac = new AC(); rec.ac.resume && rec.ac.resume();
+  $("rec").hidden = false; $("recT").textContent = "0:00";
+  $("recH").textContent = kind === "b" ? "تسجيل خط الأساس" : `تسجيل إجابة السؤال ${state.questions.length + 1}`;
+  $("recMsg").textContent = "يطلب إذن الكاميرا والمايك…"; $("recGo").disabled = true;
+  try {
+    rec.stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  } catch (e) {
+    recClose();
+    setStat(e && e.name === "NotAllowedError" ? "لم يُسمح بالكاميرا أو المايك. اسمح بهما من إعدادات المتصفح ثم حاول مرة أخرى." : "تعذّر فتح الكاميرا أو المايك: " + (e && e.name || e));
+    return;
+  }
+  $("recV").srcObject = rec.stream;
+  const src = rec.ac.createMediaStreamSource(rec.stream), proc = rec.ac.createScriptProcessor(4096, 1, 1), mute = rec.ac.createGain();
+  mute.gain.value = 0; src.connect(proc); proc.connect(mute); mute.connect(rec.ac.destination);
+  rec.proc = proc; rec.pcm = [];
+  let peak = 0;
+  proc.onaudioprocess = e => {
+    const d = e.inputBuffer.getChannelData(0);
+    let q = 0; for (let i = 0; i < d.length; i++) q += d[i] * d[i];
+    peak = Math.max(peak * .85, Math.sqrt(q / d.length));
+    $("lvlI").style.width = Math.min(100, peak * 600).toFixed(0) + "%";
+    if (rec.on) rec.pcm.push(new Float32Array(d));
+  };
+  const hasMic = rec.stream.getAudioTracks().length > 0;
+  $("recMsg").textContent = (hasMic ? "تكلّم وتأكد أن شريط الصوت يتحرك. " : "لم يُعثر على مايك: سيُحلَّل الفيديو بدون صوت. ")
+    + (kind === "b" ? "اضغط ابدأ، ثم اطرح أسئلة عادية لمدة 30 إلى 45 ثانية." : "اضغط ابدأ ثم اطرح السؤال مباشرة، وأوقف بعد الإجابة.");
+  $("recGo").disabled = false;
+}
+function recToggle() {
+  if (!rec.stream) return;
+  rec.ac.resume && rec.ac.resume();
+  if (!rec.on) {
+    const type = ["video/mp4", "video/webm;codecs=vp8,opus", "video/webm"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
+    try { rec.mr = new MediaRecorder(rec.stream, type ? { mimeType: type, videoBitsPerSecond: 2500000 } : {}); }
+    catch (e) { rec.mr = new MediaRecorder(rec.stream); }
+    rec.chunks = []; rec.pcm = [];
+    rec.mr.ondataavailable = e => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+    rec.mr.start(1000); rec.on = true; rec.t0 = performance.now();
+    $("rec").classList.add("recon"); $("recGo").textContent = "إيقاف وتحليل";
+    rec.timer = setInterval(() => { $("recT").textContent = fmt((performance.now() - rec.t0) / 1000); }, 250);
+    return;
+  }
+  if ((performance.now() - rec.t0) / 1000 < 4) { $("recMsg").textContent = "سجّل 4 ثوانٍ على الأقل."; return; }
+  rec.on = false;
+  const mr = rec.mr, kind = rec.kind, sr = rec.ac.sampleRate, pcm = rec.pcm;
+  mr.onstop = () => {
+    const mime = mr.mimeType || (rec.chunks[0] && rec.chunks[0].type) || "video/webm";
+    const blob = new Blob(rec.chunks, { type: mime });
+    const file = new File([blob], "kashif." + (mime.includes("mp4") ? "mp4" : "webm"), { type: mime });
+    const n = pcm.reduce((a, c) => a + c.length, 0), x = new Float32Array(n); let o = 0;
+    for (const c of pcm) { x.set(c, o); o += c.length; }
+    const pre = n > sr ? { x, sr } : null;
+    recClose();
+    (kind === "b" ? runBaseline : runQuestion)(file, null, pre);
+  };
+  mr.stop();
+}
+$("bRec").addEventListener("click", () => recOpen("b"));
+$("qRec").addEventListener("click", () => recOpen("q"));
+$("recGo").addEventListener("click", recToggle);
+$("recX").addEventListener("click", () => { if (rec.mr && rec.on) { rec.mr.onstop = null; try { rec.mr.stop(); } catch (e) {} } recClose(); });
 pick("bCam", runBaseline); pick("bFile", runBaseline); pick("qCam", runQuestion); pick("qFile", runQuestion);
 $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(reportText()); $("copyMsg").textContent = "تم نسخ التقرير."; }
