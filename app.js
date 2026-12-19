@@ -519,7 +519,15 @@ async function analyse(file, onSample, title, tap, pre) {
     : "تعذّر قراءة الصوت من هذا الفيديو على هذا المتصفح، تم تحليل الصورة فقط", true);
   live.step(`انتهى تحليل ${title}.`);
   const emo = Object.entries(emoCount).filter(([k]) => k !== "neutral").sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);
-  return { samples, dur, faceRatio: frames ? faceFrames / frames : 0, blinks: blinks.length, micro: micros.length, hr: heart.q >= .25 ? heart.bpm : null, latency: audio.latency ?? null, hasAudio: !!audio.fr, emo };
+  // notable moments of this clip, oldest first, repeats within 2 s merged
+  const events = [];
+  for (const [t, txt, hot] of [...live.items].sort((a, b) => a[0] - b[0])) {
+    if (!hot && !/بدأ الكلام|الانفعال:|خرج من الإطار/.test(txt)) continue;
+    const last = events.findLast ? events.findLast(e => e[1] === txt) : [...events].reverse().find(e => e[1] === txt);
+    if (last && t - last[0] < 2) continue;
+    events.push([+t.toFixed(1), txt]);
+  }
+  return { events: events.slice(0, 25), samples, dur, faceRatio: frames ? faceFrames / frames : 0, blinks: blinks.length, micro: micros.length, hr: heart.q >= .25 ? heart.bpm : null, latency: audio.latency ?? null, hasAudio: !!audio.fr, emo };
 }
 
 // ---------- flows
@@ -565,7 +573,7 @@ async function runQuestion(file, tap, pre) {
     const drivers = Object.entries(drv).filter(([, v]) => v / Math.max(1, series.length) > .05).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => k);
     const feat = {};
     for (const k in FEATURES) { const v = r.samples.map(x => x.f[k]).filter(x => x != null); if (v.length) feat[k] = mean(v); }
-    state.questions.push({ n, text, feat, dur: r.dur, mean: mean(vals), peak: Math.max(0, ...vals), series, drivers, hr: r.hr, latency: r.latency, micro: r.micro, emo: r.emo, blinkRate: r.dur > 8 ? r.blinks * 60 / r.dur : null });
+    state.questions.push({ n, text, feat, events: r.events, dur: r.dur, mean: mean(vals), peak: Math.max(0, ...vals), series, drivers, hr: r.hr, latency: r.latency, micro: r.micro, emo: r.emo, blinkRate: r.dur > 8 ? r.blinks * 60 / r.dur : null });
     $("qText").value = "";
     setBig(mean(vals)); setStat(`س${n}: ${level(mean(vals))[0]}`); setBar(1);
     render();
@@ -605,7 +613,7 @@ function render() {
     const lat = q.latency != null ? q.latency.toFixed(1) + " ث" + (bl.latency != null ? ` (الأساس ${bl.latency.toFixed(1)})` : "") : "—";
     return `<div class="q"><div class="qh"><div><b>س${q.n}</b> ${q.text ? esc(q.text) : '<span class="small">بدون نص</span>'}<div class="small t-${c}">${lab} · ذروة ${Math.round(q.peak)}</div></div><div class="qi t-${c}">${Math.round(q.mean)}</div></div>
     ${chart(q.series, q.dur)}
-    <div class="chips">${q.drivers.length ? q.drivers.map(k => `<span>${FEATURES[k][3]}</span>`).join("") : '<span>لا توجد إشارة بارزة</span>'}</div>
+    ${notesHtml(q, bl)}
     <div class="kv"><div>تأخر بدء الكلام<b>${lat}</b></div><div>النبض<b>${q.hr ? Math.round(q.hr) + (bl.hr ? ` <bdi dir="ltr">(${q.hr - bl.hr >= 0 ? "+" : ""}${Math.round(q.hr - bl.hr)})</bdi>` : "") : "—"}</b></div>
     <div>تعابير دقيقة<b>${q.micro}</b></div><div>الانفعال الغالب<b>${q.emo.length ? q.emo.map(e => EMO_AR[e]).join("، ") : "محايد"}</b></div></div></div>`;
   }).join("");
@@ -679,6 +687,15 @@ function conclusion() {
     : Q.length < 3 ? "سجّل ثلاثة أسئلة أو أكثر (بينها أسئلة عادية) لتصبح المقارنة أوضح." : "";
   return r;
 }
+// per-question notes: what changed against normal, then what happened second by second
+function notesHtml(q, bl) {
+  const why = reasons(q, bl), ev = q.events || [];
+  if (!why.length && !ev.length) return '<div class="notes"><p class="small">لم يظهر شيء لافت في هذه الإجابة.</p></div>';
+  return '<div class="notes">'
+    + (why.length ? `<b>مقارنةً بحالته الطبيعية</b><ul>${why.map(w => `<li>${esc(w)}</li>`).join("")}</ul>` : "")
+    + (ev.length ? `<b>أثناء الإجابة</b><ol class="tl">${ev.map(([t, x]) => `<li><time>${fmt(t)}</time><span>${esc(x)}</span></li>`).join("")}</ol>` : "")
+    + '</div>';
+}
 function renderSummary() {
   const c = conclusion(), el = $("sum");
   if (!c) { el.innerHTML = ""; return; }
@@ -695,7 +712,10 @@ function reportText() {
   for (const q of state.questions) {
     L.push(`س${q.n}${q.text ? ": " + q.text : ""}`);
     L.push(`  المتوسط ${Math.round(q.mean)}، الذروة ${Math.round(q.peak)}، ${level(q.mean)[0]}`);
-    if (q.drivers.length) L.push("  أبرز الإشارات: " + q.drivers.map(k => FEATURES[k][3]).join("، "));
+    const why = reasons(q, state.baseline), ev = q.events || [];
+    if (why.length) L.push("  مقارنة بالطبيعي:", ...why.map(w => "    - " + w));
+    if (ev.length) L.push("  أثناء الإجابة:", ...ev.map(([t, x]) => `    ${fmt(t)} ${x}`));
+    if (!why.length && !ev.length) L.push("  لم يظهر شيء لافت.");
     if (q.latency != null) L.push(`  تأخر بدء الكلام: ${q.latency.toFixed(1)} ث`);
     if (q.hr) L.push(`  النبض: ${Math.round(q.hr)}`);
   }
