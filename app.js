@@ -303,11 +303,90 @@ function score(f, bl) {
   return { raw: ws ? 100 * tot / ws : 0, c };
 }
 
+
+// ---------- live narration: what the analysis is seeing right now
+const fmt = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const live = {
+  start(title) {
+    $("live").hidden = false; $("log").innerHTML = "";
+    this.title = title; this.s = { hold: {}, emoC: null, emoT: 0, hrT: -9 }; this.items = []; this.lastR = -1; this.flash = null; this.blinks = 0;
+    this.add(0, `بدأ تحليل ${title}`);
+  },
+  add(t, txt, hot) {
+    this.items.unshift([t, txt, hot]);
+    if (this.items.length > 60) this.items.pop();
+    if (hot) this.flash = [txt, t];
+    const li = document.createElement("li");
+    const tm = document.createElement("time"); tm.textContent = fmt(t);
+    const sp = document.createElement("span"); sp.textContent = txt; if (hot) sp.className = "hot";
+    li.append(tm, sp); $("log").prepend(li);
+    while ($("log").children.length > 60) $("log").lastChild.remove();
+  },
+  // a state must hold for a few frames before it counts, so flicker is not logged
+  edge(t, key, on, msgOn, msgOff, hot = true) {
+    const h = this.s.hold, k = h[key] || (h[key] = { on: false, n: 0 });
+    if (on === k.on) { k.n = 0; return k.on; }
+    if (++k.n < (on ? 3 : 5)) return k.on;
+    k.on = on; k.n = 0;
+    if (on && msgOn) this.add(t, msgOn, hot); else if (!on && msgOff) this.add(t, msgOff);
+    return on;
+  },
+  frame(t, dur, frame, total, fm, pm, heart) {
+    const s = this.s;
+    const face = this.edge(t, "face", !fm, "الوجه خرج من الإطار", "الوجه ظاهر مرة أخرى") ? false : !!fm;
+    let st = {};
+    if (fm) {
+      if (fm.blink) this.blinks++;
+      st.gaze = this.edge(t, "gaze", !!fm.gaze_away, "نظر بعيداً عن الكاميرا", "عاد للنظر إلى الكاميرا");
+      st.lip = this.edge(t, "lip", fm.lip_press > .35, "ضغط الشفتين");
+      st.brow = this.edge(t, "brow", fm.brow > .45, "شدّ الحاجبين");
+      st.head = this.edge(t, "head", fm.head_speed > 45, "حركة رأس سريعة", null, false);
+      this.edge(t, "mask", !!fm.masked_smile, "ابتسامة بلا مشاركة العينين");
+      for (const [k, d] of fm.micro) this.add(t, `تعبير دقيق: ${EMO_AR[k]} (${Math.round(d * 1000)} ملّي ثانية)`, true);
+      if (fm.emotion !== s.emoC) { s.emoC = fm.emotion; s.emoT = t; }
+      else if (t - s.emoT > .6 && fm.emotion !== s.emo) { if (s.emo !== undefined || fm.emotion !== "neutral") this.add(t, `الانفعال: ${EMO_AR[fm.emotion]}`, false); s.emo = fm.emotion; }
+    }
+    if (pm && pm.fidget != null) {
+      s.touch = this.edge(t, "touch", !!pm.self_touch, "لمس الوجه باليد");
+      s.fidget = this.edge(t, "fidget", pm.fidget > .6, "تململ في الجسم");
+      s.poseT = t;
+    } else if (pm || t - (s.poseT ?? -9) > .5) s.touch = s.fidget = null;  // pose runs every other frame
+    st.touch = s.touch; st.fidget = s.fidget;
+    const hr = heart.bpm && heart.q >= .25 ? Math.round(heart.bpm) : null;
+    if (hr && t >= 8 && t - s.hrT >= 5) { s.hrT = t; this.add(t, `النبض ${hr} نبضة/دقيقة`); }
+    // on-video label for the latest notable event
+    if (this.flash && t - this.flash[1] < 1.2) {
+      ctx.font = "600 16px 'IBM Plex Sans Arabic',sans-serif"; ctx.textAlign = "center";
+      const w = ctx.measureText(this.flash[0]).width + 20, x = cv.width / 2, y = cv.height - 18;
+      ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(x - w / 2, y - 20, w, 28);
+      ctx.fillStyle = "#ffb020"; ctx.fillText(this.flash[0], x, y);
+    }
+    if (t - this.lastR < .25) return;
+    this.lastR = t;
+    $("liveStep").textContent = `يحلل ${this.title}: الإطار ${frame} من ${total} · ${fmt(t)} من ${fmt(dur)}`;
+    const rate = t > 8 ? ` (${Math.round(this.blinks * 60 / t)}/د)` : "";
+    const rows = [
+      ["الوجه", face ? "ظاهر" : "غير ظاهر", !face],
+      ["النظر", !fm ? "—" : st.gaze ? "بعيداً عن الكاميرا" : "إلى الكاميرا", st.gaze],
+      ["الرمشات", this.blinks + rate, false],
+      ["الرأس", !fm ? "—" : st.head ? "حركة سريعة" : fm.head_speed > 15 ? "يتحرك" : "ثابت", st.head],
+      ["الشفتان", !fm ? "—" : st.lip ? "مضغوطة" : "طبيعية", st.lip],
+      ["الحاجبان", !fm ? "—" : st.brow ? "مشدودة" : "طبيعية", st.brow],
+      ["الانفعال", fm ? EMO_AR[fm.emotion] : "—", fm && fm.emotion !== "neutral" && fm.emotion !== "happy"],
+      ["اليدان", st.touch == null ? "غير ظاهرة" : st.touch ? "تلمس الوجه" : "بعيدة عن الوجه", st.touch],
+      ["الجسم", st.fidget == null ? "غير ظاهر" : st.fidget ? "يتململ" : "ثابت", st.fidget],
+      ["النبض", hr ? hr + " ن/د" : t < 7 ? "يجمع إشارة…" : "إشارة ضعيفة", false],
+    ];
+    $("sig").innerHTML = rows.map(([k, v, on]) => `<div class="${on ? "on" : ""}">${k}<b>${esc(v)}</b></div>`).join("");
+  },
+  step(txt) { $("liveStep").textContent = txt; },
+};
+
 // ---------- analyse one video file
 const once = (el, ev) => new Promise((ok, no) => { const f = () => { el.removeEventListener(ev, f); el.removeEventListener("error", e); ok(); }, e = () => { el.removeEventListener(ev, f); no(new Error("video")); }; el.addEventListener(ev, f); el.addEventListener("error", e); });
 let gts = 0;
 
-async function analyse(file, onSample) {
+async function analyse(file, onSample, title) {
   const eng = await engine();
   const v = document.createElement("video");
   v.muted = true; v.playsInline = true; v.preload = "auto";
@@ -320,6 +399,8 @@ async function analyse(file, onSample) {
   const s = Math.min(1, MAXSIDE / Math.max(v.videoWidth, v.videoHeight)), W = Math.round(v.videoWidth * s), H = Math.round(v.videoHeight * s);
   cv.width = W; cv.height = H; cv.style.display = "block"; $("ph").style.display = "none";
   const audioP = audioOf(file);
+  live.start(title);
+  const total = Math.floor((dur - 0.07) / STEP) + 1;
   const st = { micro: new Micro() }, heart = new Heart(), F = [], B = [], blinks = [], micros = [], samples = [];
   const emoCount = {}; let faceFrames = 0, frames = 0, nextSample = 3, lastMicro = null;
   for (let t = 0.05; t < dur - 0.02; t += STEP) {
@@ -347,6 +428,7 @@ async function analyse(file, onSample) {
       ctx.strokeStyle = "#00d8ff"; ctx.lineWidth = 2;
       for (const i of [468, 473]) { const [x, y] = fm.P[i]; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + fm.gaze_h * 90, y + fm.gaze_v * 90); ctx.stroke(); }
     }
+    live.frame(t, dur, frames, total, fm, pm, heart);
     if (t >= nextSample) {
       nextSample += .5;
       const f = features(t, F, B, blinks, micros, heart);
@@ -357,8 +439,15 @@ async function analyse(file, onSample) {
   }
   URL.revokeObjectURL(v.src);
   setStat("تحليل الصوت…");
+  live.step("يحلل الصوت: طبقة الصوت، التوقفات، ومتى بدأ الكلام…");
   const audio = await audioP;
   for (const smp of samples) Object.assign(smp.f, voiceAt(audio, smp.t));
+  if (audio) {
+    if (audio.latency != null) live.add(audio.latency, `بدأ الكلام بعد ${audio.latency.toFixed(1)} ثانية`);
+    const p = audio.fr.filter(f => f.p).map(f => f.p).sort((a, b) => a - b);
+    if (p.length >= 5) live.add(dur, `متوسط طبقة الصوت ${Math.round(p[p.length >> 1])} هرتز`);
+  } else live.add(dur, "لا يوجد صوت في الفيديو، تم تحليل الصورة فقط");
+  live.step(`انتهى تحليل ${title}.`);
   const emo = Object.entries(emoCount).filter(([k]) => k !== "neutral").sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);
   return { samples, dur, faceRatio: frames ? faceFrames / frames : 0, blinks: blinks.length, micro: micros.length, hr: heart.q >= .25 ? heart.bpm : null, latency: audio?.latency ?? null, hasAudio: !!audio, emo };
 }
@@ -368,7 +457,7 @@ async function runBaseline(file) {
   if (busy || !file) return; busy = true; lock(true);
   try {
     setBig(null);
-    const r = await analyse(file, (p, f, x) => { setBar(p); setStat(`خط الأساس: ${Math.round(p * 100)}٪${x.fm ? "" : " · لا يوجد وجه"}`); });
+    const r = await analyse(file, (p, f, x) => { setBar(p); setStat(`خط الأساس: ${Math.round(p * 100)}٪${x.fm ? "" : " · لا يوجد وجه"}`); }, "خط الأساس");
     if (r.faceRatio < .5) throw new Error("face");
     const mean_ = {}, std_ = {};
     for (const k in FEATURES) {
@@ -392,7 +481,7 @@ async function runQuestion(file) {
       const { raw } = score(f, state.baseline); ema = ema == null ? raw : ema + .2 * (raw - ema);
       setBar(p); setBig(ema);
       setStat(`س${n}: ${Math.round(p * 100)}٪` + (x.heart.bpm && x.heart.q >= .25 ? ` · نبض ${Math.round(x.heart.bpm)}` : "") + (x.fm ? ` · ${EMO_AR[x.fm.emotion]}` : " · لا يوجد وجه") + (x.lastMicro ? ` · تعبير دقيق: ${EMO_AR[x.lastMicro]}` : ""));
-    });
+    }, `السؤال ${n}`);
     if (r.faceRatio < .3) throw new Error("face");
     ema = null;
     const series = [], drv = {};

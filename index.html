@@ -54,6 +54,14 @@ svg.ch{width:100%;height:90px;display:block;margin-top:10px;background:var(--bg)
 table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:start}
 details{margin:10px 0}summary{cursor:pointer;font-weight:500;min-height:44px;display:flex;align-items:center}
 ol{padding-inline-start:1.3em;margin:.3em 0}
+#live h3{font-size:16px;margin:14px 0 6px}
+.sig{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px;margin-top:10px}
+.sig div{background:var(--bg);padding:8px 10px;font-size:14px;border-inline-start:3px solid transparent}
+.sig b{display:block;font-size:16px}.sig .on{border-inline-start-color:var(--acc)}.sig .on b{color:var(--acc)}
+#log{list-style:none;padding:0;margin:0;font-size:15px;max-height:260px;overflow-y:auto}
+#log li{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+#log time{flex:none;color:var(--mute);font-variant-numeric:tabular-nums;direction:ltr}
+#log .hot{color:var(--acc);font-weight:500}
 @media(prefers-reduced-motion:reduce){#bar i{transition:none}}
 </style>
 </head>
@@ -69,6 +77,14 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
   <div id="hudTop"><div><div id="big">—</div><div id="bigL">مؤشر الانحراف</div></div><div id="stat">ابدأ بتسجيل خط الأساس</div></div>
   <div id="bar"><i id="barI"></i></div>
 </section>
+
+<div class="card" id="live" hidden aria-live="off">
+  <h2>ماذا يحدث الآن</h2>
+  <p class="small" id="liveStep"></p>
+  <div class="sig" id="sig"></div>
+  <h3>سجل الأحداث</h3>
+  <ol id="log"></ol>
+</div>
 
 <div class="card">
   <div class="step"><span class="num">1</span><div><h2>خط الأساس</h2>
