@@ -66,7 +66,7 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
 #log .hot{color:var(--acc);font-weight:500}
 #rec{position:fixed;inset:0;z-index:10;background:#0b0c0d;display:grid;place-items:center;padding:16px;overflow-y:auto}#rec[hidden]{display:none}
 .recBox{width:min(520px,100%);color:#fff}.recBox h2{color:#fff}.recBox .sec{color:#fff;border-color:#fff!important}
-#recV{width:100%;max-height:58vh;background:#000;transform:scaleX(-1);display:block}
+#recV{width:100%;max-height:58vh;background:#000;display:block}#recV.mirror{transform:scaleX(-1)}
 .recRow{display:flex;gap:10px;align-items:center;margin-top:10px}#recT{font-weight:700;font-size:22px;font-variant-numeric:tabular-nums;direction:ltr;min-width:3.2em}
 #lvl{flex:1;height:12px;background:#33363b;border-radius:6px;overflow:hidden}#lvlI{display:block;height:100%;width:0;background:#4dffb0}
 #recMsg{min-height:3em;color:#d6d8db}.recon #recT{color:#ff4f00}
@@ -153,7 +153,7 @@ ol{padding-inline-start:1.3em;margin:.3em 0}
     <video id="recV" playsinline muted autoplay></video>
     <div class="recRow"><span id="recT">0:00</span><span class="small">الصوت</span><div id="lvl"><i id="lvlI"></i></div></div>
     <p id="recMsg"></p>
-    <div class="btns"><button class="pri" type="button" id="recGo">ابدأ التسجيل</button><button class="sec" type="button" id="recX">إلغاء</button></div>
+    <div class="btns"><button class="pri" type="button" id="recGo">ابدأ التسجيل</button><button class="sec" type="button" id="recFlip" hidden>قلب الكاميرا</button><button class="sec" type="button" id="recX">إلغاء</button></div>
   </div>
 </div>
 <script type="module" src="app.js"></script>

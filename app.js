@@ -705,7 +705,7 @@ function reportText() {
 // ---------- events
 const pick = (id, fn) => $(id).addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; fn(f, f && !busy ? startAudioTap(f) : null); });
 // ---------- in-page recorder: camera + microphone, sound taken straight from the mic
-const rec = { on: false };
+const rec = { on: false, facing: "user" };   // facing: "user" = front camera, "environment" = back
 function recClose() {
   clearInterval(rec.timer);
   try { rec.stream && rec.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
@@ -728,7 +728,7 @@ async function recOpen(kind) {
   $("recMsg").textContent = "يطلب إذن الكاميرا والمايك…"; $("recGo").disabled = true;
   try {
     rec.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      video: { facingMode: { ideal: rec.facing }, width: { ideal: 640 }, height: { ideal: 480 } },
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
   } catch (e) {
@@ -736,7 +736,8 @@ async function recOpen(kind) {
     setStat(e && e.name === "NotAllowedError" ? "لم يُسمح بالكاميرا أو المايك. اسمح بهما من إعدادات المتصفح ثم حاول مرة أخرى." : "تعذّر فتح الكاميرا أو المايك: " + (e && e.name || e));
     return;
   }
-  $("recV").srcObject = rec.stream;
+  showVideo();
+  try { $("recFlip").hidden = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput").length < 2; } catch (e) { $("recFlip").hidden = true; }
   const src = rec.ac.createMediaStreamSource(rec.stream), proc = rec.ac.createScriptProcessor(4096, 1, 1), mute = rec.ac.createGain();
   mute.gain.value = 0; src.connect(proc); proc.connect(mute); mute.connect(rec.ac.destination);
   rec.proc = proc; rec.pcm = [];
@@ -753,6 +754,32 @@ async function recOpen(kind) {
     + (kind === "b" ? "اضغط ابدأ، ثم اطرح أسئلة عادية لمدة 30 إلى 45 ثانية." : "اضغط ابدأ ثم اطرح السؤال مباشرة، وأوقف بعد الإجابة.");
   $("recGo").disabled = false;
 }
+function showVideo() {
+  $("recV").srcObject = rec.stream;
+  const s = rec.stream.getVideoTracks()[0]?.getSettings?.() || {};
+  rec.facing = s.facingMode === "environment" ? "environment" : s.facingMode === "user" ? "user" : rec.facing;
+  $("recV").classList.toggle("mirror", rec.facing === "user");   // mirror only the selfie view
+  $("recFlip").textContent = rec.facing === "user" ? "الكاميرا الخلفية" : "الكاميرا الأمامية";
+}
+// switch front/back before recording; the microphone keeps running
+async function recFlip() {
+  if (!rec.stream || rec.on) return;
+  const want = rec.facing === "user" ? "environment" : "user";
+  $("recFlip").disabled = $("recGo").disabled = true;
+  rec.stream.getVideoTracks().forEach(t => t.stop());
+  let v = null;
+  for (const fm of [{ exact: want }, { ideal: want }]) {
+    try { v = await navigator.mediaDevices.getUserMedia({ video: { facingMode: fm, width: { ideal: 640 }, height: { ideal: 480 } } }); break; } catch (e) {}
+  }
+  if (!v) {   // could not switch: reopen the camera that was in use
+    try { v = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: rec.facing } } }); } catch (e) {}
+    $("recMsg").textContent = "تعذّر تبديل الكاميرا على هذا الجوال.";
+  } else rec.facing = want;
+  if (!rec.stream) { v && v.getTracks().forEach(t => t.stop()); return; }   // closed meanwhile
+  rec.stream = new MediaStream([...(v ? v.getVideoTracks() : []), ...rec.stream.getAudioTracks()]);
+  showVideo();
+  $("recFlip").disabled = $("recGo").disabled = false;
+}
 function recToggle() {
   if (!rec.stream) return;
   rec.ac.resume && rec.ac.resume();
@@ -763,7 +790,7 @@ function recToggle() {
     rec.chunks = []; rec.pcm = [];
     rec.mr.ondataavailable = e => { if (e.data && e.data.size) rec.chunks.push(e.data); };
     rec.mr.start(1000); rec.on = true; rec.t0 = performance.now();
-    $("rec").classList.add("recon"); $("recGo").textContent = "إيقاف وتحليل";
+    $("rec").classList.add("recon"); $("recGo").textContent = "إيقاف وتحليل"; $("recFlip").hidden = true;
     rec.timer = setInterval(() => { $("recT").textContent = fmt((performance.now() - rec.t0) / 1000); }, 250);
     return;
   }
@@ -785,6 +812,7 @@ function recToggle() {
 $("bRec").addEventListener("click", () => recOpen("b"));
 $("qRec").addEventListener("click", () => recOpen("q"));
 $("recGo").addEventListener("click", recToggle);
+$("recFlip").addEventListener("click", recFlip);
 $("recX").addEventListener("click", () => { if (rec.mr && rec.on) { rec.mr.onstop = null; try { rec.mr.stop(); } catch (e) {} } recClose(); });
 pick("bCam", runBaseline); pick("bFile", runBaseline); pick("qCam", runQuestion); pick("qFile", runQuestion);
 $("copy").addEventListener("click", async () => {
