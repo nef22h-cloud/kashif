@@ -737,7 +737,7 @@ async function recOpen(kind) {
     return;
   }
   showVideo();
-  try { $("recFlip").hidden = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput").length < 2; } catch (e) { $("recFlip").hidden = true; }
+  $("recFlip").hidden = false;   // phones do not always report how many cameras they have, so always offer it
   const src = rec.ac.createMediaStreamSource(rec.stream), proc = rec.ac.createScriptProcessor(4096, 1, 1), mute = rec.ac.createGain();
   mute.gain.value = 0; src.connect(proc); proc.connect(mute); mute.connect(rec.ac.destination);
   rec.proc = proc; rec.pcm = [];
