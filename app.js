@@ -562,7 +562,9 @@ async function runQuestion(file, tap) {
     }
     const vals = series.map(x => x[1]);
     const drivers = Object.entries(drv).filter(([, v]) => v / Math.max(1, series.length) > .05).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => k);
-    state.questions.push({ n, text, dur: r.dur, mean: mean(vals), peak: Math.max(0, ...vals), series, drivers, hr: r.hr, latency: r.latency, micro: r.micro, emo: r.emo, blinkRate: r.dur > 8 ? r.blinks * 60 / r.dur : null });
+    const feat = {};
+    for (const k in FEATURES) { const v = r.samples.map(x => x.f[k]).filter(x => x != null); if (v.length) feat[k] = mean(v); }
+    state.questions.push({ n, text, feat, dur: r.dur, mean: mean(vals), peak: Math.max(0, ...vals), series, drivers, hr: r.hr, latency: r.latency, micro: r.micro, emo: r.emo, blinkRate: r.dur > 8 ? r.blinks * 60 / r.dur : null });
     $("qText").value = "";
     setBig(mean(vals)); setStat(`س${n}: ${level(mean(vals))[0]}`); setBar(1);
     render();
@@ -595,6 +597,7 @@ function render() {
   lock(busy);
   const Q = state.questions;
   $("res").hidden = !Q.length;
+  renderSummary();
   $("cmp").innerHTML = Q.map(q => { const [, c] = level(q.mean); return `<div class="row"><span>س${q.n}</span><div class="track"><div class="fill lv-${c}" style="width:${Math.min(100, q.mean)}%"></div><div class="pk" style="inset-inline-start:${Math.min(99.5, q.peak)}%"></div></div><span class="v t-${c}">${Math.round(q.mean)}</span></div>`; }).join("");
   $("qList").innerHTML = Q.map(q => {
     const [lab, c] = level(q.mean);
@@ -607,9 +610,87 @@ function render() {
   }).join("");
 }
 
+// ---------- plain-language conclusion
+const pct = v => Math.round(v * 100) + "٪";
+const num = v => String(Math.round(v));
+// what changed in one question, against the baseline, in words
+function reasons(q, bl) {
+  const out = [], f = q.feat || {}, b = bl.mean;
+  const has = k => f[k] != null && b[k] != null;
+  const more = (k, a, c) => f[k] > b[k] ? a : c;
+  const say = {
+    gaze_away: () => `أبعد نظره عن الكاميرا ${pct(f.gaze_away)} من الوقت (في الطبيعي ${pct(b.gaze_away)})`,
+    blink_rate: () => `${more("blink_rate", "زاد", "قلّ")} رمشه: ${num(f.blink_rate)} في الدقيقة بدل ${num(b.blink_rate)}`,
+    lip_press: () => "ضغط شفتيه أكثر من المعتاد",
+    brow_tension: () => "شدّ حاجبيه أكثر من المعتاد",
+    head_motion: () => more("head_motion", "حرّك رأسه أكثر من المعتاد", "ثبّت رأسه أكثر من المعتاد (تجمّد)"),
+    face_energy: () => more("face_energy", "تعابير وجهه تحركت أكثر من المعتاد", "وجهه صار جامداً أكثر من المعتاد"),
+    micro_rate: () => `ظهرت عليه تعابير دقيقة سريعة (${q.micro})`,
+    smile_asym: () => "ابتسامة غير متماثلة (جانب واحد)",
+    masked_smile: () => "ابتسم بدون مشاركة العينين (ابتسامة مصطنعة)",
+    self_touch: () => `لمس وجهه بيده ${pct(f.self_touch)} من الوقت`,
+    fidget: () => more("fidget", "تململ جسمه أكثر من المعتاد", "جسمه تجمّد أكثر من المعتاد"),
+    shoulder_raise: () => "تغيّرت وضعية كتفيه",
+    heart_rate: () => `ارتفع نبضه إلى ${num(f.heart_rate)} بدل ${num(b.heart_rate)}`,
+    pitch: () => `ارتفعت طبقة صوته إلى ${num(f.pitch)} هرتز بدل ${num(b.pitch)}`,
+    pitch_var: () => more("pitch_var", "صوته صار متذبذباً أكثر", "صوته صار رتيباً أكثر"),
+    pause_ratio: () => more("pause_ratio", "توقف أكثر أثناء الكلام", "تكلم بدون توقف أكثر من المعتاد"),
+  };
+  const ref = refLatency(q, bl);
+  if (q.latency != null && ref && q.latency - ref.v > 0.8)
+    out.push(`تأخر في بدء الكلام ${q.latency.toFixed(1)} ثانية بدل ${ref.v.toFixed(1)} ${ref.from}`);
+  for (const k of q.drivers) if (has(k) && say[k]) out.push(say[k]());
+  return out.slice(0, 5);
+}
+// what to compare a question's speech delay with: the baseline, or else the other questions
+function refLatency(q, bl) {
+  if (bl.latency != null) return { v: bl.latency, from: "في خط الأساس" };
+  const o = state.questions.filter(x => x !== q && x.latency != null).map(x => x.latency).sort((a, b) => a - b);
+  return o.length >= 2 ? { v: o[o.length >> 1], from: "في باقي الأسئلة" } : null;
+}
+function conclusion() {
+  const Q = state.questions, bl = state.baseline;
+  if (!Q.length || !bl) return null;
+  const sorted = [...Q].sort((a, b) => b.mean - a.mean), top = sorted[0], low = sorted[sorted.length - 1];
+  const name = q => `س${q.n}` + (q.text ? ` (${q.text})` : "");
+  const r = { title: "", lines: [], top: null, advice: "" };
+  if (top.mean < 25) {
+    r.title = Q.length > 1 ? "لا يوجد سؤال بارز" : `س${top.n}: قريب من السلوك الطبيعي`;
+    r.lines.push(Q.length > 1 ? "كل الإجابات كانت قريبة من حالته الطبيعية، ولم يظهر توتر مميز عند أي سؤال." : "لم يظهر توتر مميز في هذه الإجابة مقارنةً بخط الأساس.");
+  } else if (Q.length >= 3 && low.mean >= 25 && top.mean - low.mean < 10) {
+    r.title = "توتر عام في كل الأسئلة";
+    r.lines.push("التوتر مرتفع بشكل متشابه في كل الإجابات. غالباً سببه الموقف نفسه (المقابلة، التصوير) وليس سؤالاً معيناً.");
+  } else {
+    r.top = top;
+    r.title = `أكثر سؤال ظهر فيه توتر: ${name(top)}`;
+    const second = sorted[1];
+    if (second && second.mean >= 25 && top.mean - second.mean < 8) r.lines.push(`ويليه بفارق بسيط ${name(second)}.`);
+    if (Q.length > 1) r.lines.push(`مؤشر الانحراف ${Math.round(top.mean)}، مقابل ${Math.round(low.mean)} في أهدأ سؤال.`);
+  }
+  r.why = r.top ? reasons(r.top, bl) : [];
+  // a long pause before answering is worth pointing out even when the overall index is low
+  for (const q of Q) {
+    const ref = refLatency(q, bl);
+    if (q !== r.top && q.latency != null && ref && q.latency - ref.v > 1.2)
+      r.lines.push(`ملاحظة: في ${name(q)} تأخر بدء الكلام ${q.latency.toFixed(1)} ثانية مقابل ${ref.v.toFixed(1)} ${ref.from}.`);
+  }
+  r.advice = r.top ? "ننصح بالتحقق من هذه النقطة بأسئلة تفصيلية أو بأدلة. ارتفاع التوتر يحدث مع الكذب، ويحدث أيضاً مع الخوف والإحراج، فهو ليس دليلاً على الكذب."
+    : Q.length < 3 ? "سجّل ثلاثة أسئلة أو أكثر (بينها أسئلة عادية) لتصبح المقارنة أوضح." : "";
+  return r;
+}
+function renderSummary() {
+  const c = conclusion(), el = $("sum");
+  if (!c) { el.innerHTML = ""; return; }
+  el.innerHTML = `<h3>${esc(c.title)}</h3>${c.lines.map(l => `<p>${esc(l)}</p>`).join("")}`
+    + (c.why.length ? `<p class="small">ما الذي تغيّر:</p><ul>${c.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul>` : "")
+    + (c.advice ? `<p class="small">${esc(c.advice)}</p>` : "");
+}
+
 function reportText() {
   const bl = state.baseline, L = ["تقرير كاشف: التحليل السلوكي", "يقيس الانحراف عن السلوك الطبيعي للشخص (توتر وحمل ذهني)، ولا يقيس الصدق.", ""];
   if (bl) L.push(`خط الأساس: ${Math.round(bl.dur)} ث${bl.hr ? `، نبض ${Math.round(bl.hr)}` : ""}`, "");
+  const c = conclusion();
+  if (c) { L.push("الخلاصة: " + c.title, ...c.lines, ...c.why.map(w => "  - " + w)); if (c.advice) L.push(c.advice); L.push(""); }
   for (const q of state.questions) {
     L.push(`س${q.n}${q.text ? ": " + q.text : ""}`);
     L.push(`  المتوسط ${Math.round(q.mean)}، الذروة ${Math.round(q.peak)}، ${level(q.mean)[0]}`);
@@ -634,5 +715,5 @@ const hot = window.claude?.hot;
 hot?.snapshot?.(() => state);
 const start = d => { if (d && d.baseline) { state = d; setStat("تم استرجاع الجلسة."); } render(); };
 hot?.ready ? hot.ready(start) : start(hot?.data);
-window.__kashif = { analyse, runBaseline, runQuestion, get state() { return state; } };
+window.__kashif = { analyse, runBaseline, runQuestion, render, get state() { return state; } };
 }
