@@ -252,24 +252,90 @@ function features(t, F, B, blinks, micros, heart) {
 }
 
 // ---------- voice from the video's audio track
-async function audioOf(file) {
+// Way 1: decode the file's audio directly (fast). Some phones refuse a low sample rate or a video container.
+async function decodeFile(file) {
+  const buf = await file.arrayBuffer(), AC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  let last;
+  for (const rate of [16000, 22050, 44100]) {
+    try {
+      const c = new AC(1, rate, rate);
+      const ab = await new Promise((ok, no) => { const p = c.decodeAudioData(buf.slice(0), ok, no); p && p.then && p.then(ok, no); });
+      return { x: ab.getChannelData(0), sr: ab.sampleRate };
+    } catch (e) { last = e; }
+  }
+  throw last || new Error("decode");
+}
+// Way 2: play the video silently and record what its audio track outputs (works everywhere, takes real time).
+// Playback is armed inside the tap that picked the file (phones block it otherwise) and run only after the
+// frame analysis, so nothing competes with it and no audio is dropped.
+function startAudioTap(file) {
   try {
-    const AC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    const ab = await new AC(1, 16000, 16000).decodeAudioData(await file.arrayBuffer());
-    const x = ab.getChannelData(0), sr = ab.sampleRate, n = Math.round(sr * .04), fr = [];
-    for (let s = 0; s + n <= x.length; s += n) {
-      let e = 0; for (let i = s; i < s + n; i++) e += x[i] * x[i];
-      fr.push({ t: s / sr, rms: Math.sqrt(e / n) });
-    }
-    if (!fr.length) return null;
-    const sorted = fr.map(f => f.rms).sort((a, b) => a - b), noise = sorted[Math.floor(sorted.length * .1)];
+    const AC = window.AudioContext || window.webkitAudioContext, ac = new AC();
+    const el = document.createElement("video");
+    el.playsInline = true; el.setAttribute("playsinline", ""); el.preload = "auto";
+    el.src = URL.createObjectURL(file);
+    const src = ac.createMediaElementSource(el), proc = ac.createScriptProcessor(4096, 1, 1), mute = ac.createGain();
+    mute.gain.value = 0;                       // nothing is heard
+    src.connect(proc); proc.connect(mute); mute.connect(ac.destination);
+    let chunks = [], recording = false, finish = null, closed = false;
+    proc.onaudioprocess = e => { if (recording && !el.paused && !el.ended && el.currentTime > 0) chunks.push([el.currentTime, new Float32Array(e.inputBuffer.getChannelData(0))]); };
+    const close = () => { if (closed) return; closed = true; recording = false; try { el.pause(); proc.disconnect(); ac.close(); } catch (e) {} URL.revokeObjectURL(el.src); };
+    const end = () => {
+      if (!finish) return close();
+      const sr = ac.sampleRate, n = chunks.length ? Math.round(chunks[chunks.length - 1][0] * sr) : 0;
+      const x = new Float32Array(Math.max(0, n)).fill(NaN);   // NaN = audio that was not captured
+      for (const [t, c] of chunks) { const o = Math.max(0, Math.min(n, Math.round(t * sr)) - c.length); x.set(c.subarray(0, Math.min(c.length, n - o)), o); }
+      close(); const f = finish; finish = null;
+      f(chunks.length * 4096 > sr ? { x, sr } : null);
+    };
+    el.onended = end; el.onerror = end;
+    el.addEventListener("playing", () => { if (!recording) el.pause(); }, { once: true });
+    ac.resume && ac.resume();
+    const p = el.play(); p && p.catch && p.catch(() => {});
+    return {
+      stop: close,
+      run() {
+        if (closed) return Promise.resolve(null);
+        return new Promise(r => {
+          finish = r; chunks = []; recording = true;
+          ac.resume && ac.resume(); el.currentTime = 0;
+          const q = el.play(); q && q.catch && q.catch(end);
+        });
+      },
+    };
+  } catch (e) { return null; }
+}
+function audioStart(file, tap) {      // begins decoding at once; returns a function that finishes the job
+  const dec = decodeFile(file).then(a => { tap && tap.stop(); return a; }, e => ({ fail: e && e.name || "decode" }));
+  return async () => {
+    let a = await dec, why = a.fail;
+    if (why) { a = null; if (tap) { live.step("يستخرج الصوت بتشغيل الفيديو بصمت (قد يأخذ مدة الفيديو)…"); a = await tap.run(); } }
+    if (!a) return { err: why || "none" };
+    try { return analyseAudio(a.x, a.sr); } catch (e) { console.warn(e); return { err: "analyse" }; }
+  };
+}
+function analyseAudio(x, sr) {
+  if (sr > 24000) {                          // downsample to keep pitch tracking fast
+    const k = Math.round(sr / 16000), y = new Float32Array(Math.floor(x.length / k));
+    for (let i = 0; i < y.length; i++) { let s = 0; for (let j = 0; j < k; j++) s += x[i * k + j]; y[i] = s / k; }
+    x = y; sr = sr / k;
+  }
+  const n = Math.round(sr * .04), fr = [];
+  for (let s = 0; s + n <= x.length; s += n) {
+    let e = 0; for (let i = s; i < s + n; i++) e += x[i] * x[i];
+    fr.push({ t: s / sr, rms: Math.sqrt(e / n), miss: isNaN(e) });
+  }
+    if (!fr.length) return { err: "empty" };
+    const sorted = fr.filter(f => !f.miss).map(f => f.rms).sort((a, b) => a - b), noise = sorted[Math.floor(sorted.length * .1)];
     const loud = sorted[Math.floor(sorted.length * .95)];
     const thr = Math.max(.005, Math.min(noise * 3, loud * .3)), lo = Math.floor(sr / 400), hi = Math.floor(sr / 75);
-    let run = 0, latency = null;
-    fr.forEach((f, k) => {
+    let run = 0, rs = 0, latency = null;
+    fr.forEach(f => {
+      if (f.miss) { f.v = false; f.p = 0; return; }   // not captured: neither speech nor silence
       f.v = f.rms > thr; f.p = 0;
       run = f.v ? run + 1 : 0;
-      if (run === 5 && latency == null) latency = fr[k - 4].t;
+      if (run === 1) rs = f.t;
+      if (run === 5 && latency == null) latency = rs;
       if (!f.v) return;
       const s = Math.round(f.t * sr); let m = 0;
       for (let i = s; i < s + n; i++) m += x[i]; m /= n;
@@ -278,12 +344,12 @@ async function audioOf(file) {
       for (let k2 = lo; k2 < Math.min(hi, n - 1); k2++) { let r = 0; for (let i = s; i + k2 < s + n; i++) r += (x[i] - m) * (x[i + k2] - m); if (r > best) { best = r; bk = k2; } }
       if (r0 > 0 && best / r0 > .45 && bk) f.p = sr / bk;
     });
+    if (!fr.some(f => f.v)) return { err: "silent" };
     return { fr, latency };
-  } catch (e) { console.warn("no audio", e); return null; }
 }
 function voiceAt(a, t) {
-  if (!a) return {};
-  const w = a.fr.filter(f => f.t <= t && t - f.t <= 4);
+  if (!a || !a.fr) return {};
+  const w = a.fr.filter(f => !f.miss && f.t <= t && t - f.t <= 4);
   if (w.length < 20) return {};
   const v = w.filter(f => f.v), p = v.map(f => f.p).filter(Boolean).sort((x, y) => x - y), o = { pause_ratio: 1 - v.length / w.length };
   if (p.length >= 5) { o.pitch = p[p.length >> 1]; o.pitch_var = std(p) / mean(p); }
@@ -386,7 +452,7 @@ const live = {
 const once = (el, ev) => new Promise((ok, no) => { const f = () => { el.removeEventListener(ev, f); el.removeEventListener("error", e); ok(); }, e = () => { el.removeEventListener(ev, f); no(new Error("video")); }; el.addEventListener(ev, f); el.addEventListener("error", e); });
 let gts = 0;
 
-async function analyse(file, onSample, title) {
+async function analyse(file, onSample, title, tap) {
   const eng = await engine();
   const v = document.createElement("video");
   v.muted = true; v.playsInline = true; v.preload = "auto";
@@ -398,7 +464,7 @@ async function analyse(file, onSample, title) {
   if (!isFinite(dur) || dur < 3) throw new Error("short");
   const s = Math.min(1, MAXSIDE / Math.max(v.videoWidth, v.videoHeight)), W = Math.round(v.videoWidth * s), H = Math.round(v.videoHeight * s);
   cv.width = W; cv.height = H; cv.style.display = "block"; $("ph").style.display = "none";
-  const audioP = audioOf(file);
+  const audioDone = audioStart(file, tap);
   live.start(title);
   const total = Math.floor((dur - 0.07) / STEP) + 1;
   const st = { micro: new Micro() }, heart = new Heart(), F = [], B = [], blinks = [], micros = [], samples = [];
@@ -440,24 +506,27 @@ async function analyse(file, onSample, title) {
   URL.revokeObjectURL(v.src);
   setStat("تحليل الصوت…");
   live.step("يحلل الصوت: طبقة الصوت، التوقفات، ومتى بدأ الكلام…");
-  const audio = await audioP;
+  const audio = await audioDone();
   for (const smp of samples) Object.assign(smp.f, voiceAt(audio, smp.t));
-  if (audio) {
+  if (audio.fr) {
+    live.add(dur, "تم استخراج الصوت وتحليله");
     if (audio.latency != null) live.add(audio.latency, `بدأ الكلام بعد ${audio.latency.toFixed(1)} ثانية`);
     const p = audio.fr.filter(f => f.p).map(f => f.p).sort((a, b) => a - b);
     if (p.length >= 5) live.add(dur, `متوسط طبقة الصوت ${Math.round(p[p.length >> 1])} هرتز`);
-  } else live.add(dur, "لا يوجد صوت في الفيديو، تم تحليل الصورة فقط");
+  } else live.add(dur, audio.err === "silent" ? "الصوت موجود لكنه منخفض جداً: لم يُلتقط كلام. قرّب الجوال أو ارفع صوتك"
+    : audio.err === "empty" ? "لا يوجد مسار صوت في هذا الفيديو، تم تحليل الصورة فقط"
+    : "تعذّر قراءة الصوت من هذا الفيديو على هذا المتصفح، تم تحليل الصورة فقط", true);
   live.step(`انتهى تحليل ${title}.`);
   const emo = Object.entries(emoCount).filter(([k]) => k !== "neutral").sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);
-  return { samples, dur, faceRatio: frames ? faceFrames / frames : 0, blinks: blinks.length, micro: micros.length, hr: heart.q >= .25 ? heart.bpm : null, latency: audio?.latency ?? null, hasAudio: !!audio, emo };
+  return { samples, dur, faceRatio: frames ? faceFrames / frames : 0, blinks: blinks.length, micro: micros.length, hr: heart.q >= .25 ? heart.bpm : null, latency: audio.latency ?? null, hasAudio: !!audio.fr, emo };
 }
 
 // ---------- flows
-async function runBaseline(file) {
-  if (busy || !file) return; busy = true; lock(true);
+async function runBaseline(file, tap) {
+  if (busy || !file) { tap && tap.stop(); return; } busy = true; lock(true);
   try {
     setBig(null);
-    const r = await analyse(file, (p, f, x) => { setBar(p); setStat(`خط الأساس: ${Math.round(p * 100)}٪${x.fm ? "" : " · لا يوجد وجه"}`); }, "خط الأساس");
+    const r = await analyse(file, (p, f, x) => { setBar(p); setStat(`خط الأساس: ${Math.round(p * 100)}٪${x.fm ? "" : " · لا يوجد وجه"}`); }, "خط الأساس", tap);
     if (r.faceRatio < .5) throw new Error("face");
     const mean_ = {}, std_ = {};
     for (const k in FEATURES) {
@@ -472,8 +541,8 @@ async function runBaseline(file) {
   busy = false; lock(false);
 }
 
-async function runQuestion(file) {
-  if (busy || !file || !state.baseline) return; busy = true; lock(true);
+async function runQuestion(file, tap) {
+  if (busy || !file || !state.baseline) { tap && tap.stop(); return; } busy = true; lock(true);
   const n = state.questions.length + 1, text = $("qText").value.trim();
   try {
     let ema = null;
@@ -481,7 +550,7 @@ async function runQuestion(file) {
       const { raw } = score(f, state.baseline); ema = ema == null ? raw : ema + .2 * (raw - ema);
       setBar(p); setBig(ema);
       setStat(`س${n}: ${Math.round(p * 100)}٪` + (x.heart.bpm && x.heart.q >= .25 ? ` · نبض ${Math.round(x.heart.bpm)}` : "") + (x.fm ? ` · ${EMO_AR[x.fm.emotion]}` : " · لا يوجد وجه") + (x.lastMicro ? ` · تعبير دقيق: ${EMO_AR[x.lastMicro]}` : ""));
-    }, `السؤال ${n}`);
+    }, `السؤال ${n}`, tap);
     if (r.faceRatio < .3) throw new Error("face");
     ema = null;
     const series = [], drv = {};
@@ -552,7 +621,7 @@ function reportText() {
 }
 
 // ---------- events
-const pick = (id, fn) => $(id).addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; fn(f); });
+const pick = (id, fn) => $(id).addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; fn(f, f && !busy ? startAudioTap(f) : null); });
 pick("bCam", runBaseline); pick("bFile", runBaseline); pick("qCam", runQuestion); pick("qFile", runQuestion);
 $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(reportText()); $("copyMsg").textContent = "تم نسخ التقرير."; }
